@@ -47,6 +47,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -81,6 +82,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.result.IntentSenderRequest
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -211,12 +213,57 @@ fun MarkupApp(incoming: MutableState<Uri?>) {
         if (uri != null) openUri(uri, fromPicker = true)
     }
 
+    // ---- Scan to PDF (camera or gallery photos -> PDF, then opened for markup) ----
+    var scanned by remember { mutableStateOf<ScannedPdf?>(null) }
+    var askSaveScan by remember { mutableStateOf(false) }
+
+    val saveScan = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { dest ->
+        val scan = scanned
+        if (scan == null) return@rememberLauncherForActivityResult
+        if (dest == null) {
+            askSaveScan = true // they backed out of the save screen; don't lose the scan
+            return@rememberLauncherForActivityResult
+        }
+        phase = Phase.Opening("")
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { Scanner.copy(context, scan.uri, dest) }
+            if (ok) {
+                scanned = null
+                openUri(dest, fromPicker = true)
+            } else {
+                phase = Phase.Home
+                askSaveScan = true
+                message = "Couldn't save the scan there. Try another folder."
+            }
+        }
+    }
+
+    val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        val result = Scanner.result(res.resultCode, res.data)
+        if (result != null) {
+            scanned = result
+            saveScan.launch(Scanner.defaultName())
+        }
+    }
+
+    fun startScan() {
+        val activity = context.findActivity()
+        if (activity == null) {
+            message = "Scanner unavailable."
+            return
+        }
+        Scanner.client().getStartScanIntent(activity)
+            .addOnSuccessListener { scanLauncher.launch(IntentSenderRequest.Builder(it).build()) }
+            .addOnFailureListener { message = "Scanner unavailable: ${it.message ?: "check Google Play services"}" }
+    }
+
     when (val p = phase) {
         is Phase.Home -> HomeScreen(
             recents = recents,
             message = message,
             onMessageShown = { message = null },
             onOpenPicker = { picker.launch(arrayOf("application/pdf")) },
+            onScan = { startScan() },
             onOpenRecent = { openUri(Uri.parse(it.uri), fromPicker = true) },
             onRemoveRecent = { recentsStore.remove(it.uri); refreshRecents() },
         )
@@ -254,6 +301,20 @@ fun MarkupApp(incoming: MutableState<Uri?>) {
         }
     }
 
+    if (askSaveScan) scanned?.let { scan ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Scan not saved") },
+            text = { Text("Your ${scan.pages}-page scan hasn't been saved yet. Choose where to save it, or discard it.") },
+            confirmButton = {
+                TextButton(onClick = { askSaveScan = false; saveScan.launch(Scanner.defaultName()) }) { Text("Save…") }
+            },
+            dismissButton = {
+                TextButton(onClick = { askSaveScan = false; scanned = null; message = "Scan discarded." }) { Text("Discard") }
+            },
+        )
+    }
+
     pendingUri?.let { uri ->
         AlertDialog(
             onDismissRequest = { pendingUri = null },
@@ -284,6 +345,7 @@ private fun HomeScreen(
     message: String?,
     onMessageShown: () -> Unit,
     onOpenPicker: () -> Unit,
+    onScan: () -> Unit,
     onOpenRecent: (Recent) -> Unit,
     onRemoveRecent: (Recent) -> Unit,
 ) {
@@ -304,7 +366,7 @@ private fun HomeScreen(
             Spacer(Modifier.height(28.dp))
             Text("PDF Markup", fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Text(
-                "Open any PDF, then write, highlight and add notes.",
+                "Open or scan a PDF, then write, highlight and add notes.",
                 color = Color(0xFF5F5A5A),
             )
             Spacer(Modifier.height(20.dp))
@@ -316,6 +378,16 @@ private fun HomeScreen(
                 Icon(AppIcons.Pdf, null)
                 Spacer(Modifier.width(10.dp))
                 Text("Open a PDF", fontSize = 17.sp)
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onScan,
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Icon(AppIcons.Scan, null)
+                Spacer(Modifier.width(10.dp))
+                Text("Scan to PDF", fontSize = 17.sp)
             }
             Spacer(Modifier.height(24.dp))
             if (recents.isEmpty()) {

@@ -5,6 +5,10 @@ A personal Android app for opening and annotating PDFs on a Pixel.
 ## What it does
 - Opens any PDF: from the in-app picker (Files, Downloads, Google Drive…), or via
   **Open with → PDF Markup** / **Share → PDF Markup** from Files, Gmail, Chrome, Drive, etc.
+- **Scan to PDF**: tap *Scan to PDF* on the home screen to photograph pages with the camera
+  (automatic edge detection, crop/rotate, cleanup filters, multiple pages) or pick photos from
+  the gallery. Choose where to save the PDF and it opens straight away, ready to mark up.
+  Uses the same Google document scanner as Scan Vault (via Google Play services, no camera permission).
 - Password-protected PDFs: asks for the password.
 - Damaged or unusual files: falls back to a second PDF engine if Android's built-in one can't read them.
 - Smooth continuous scrolling, pinch-zoom up to 6×, double-tap to zoom; text stays sharp when zoomed.
