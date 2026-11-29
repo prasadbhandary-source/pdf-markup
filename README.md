@@ -26,6 +26,21 @@ A personal Android app for opening and annotating PDFs on a Pixel.
 - Unsaved work is kept as a draft, so nothing is lost if Android closes the app.
 - Recent files, remembering the page you were on. Share the annotated PDF from the ⋮ menu.
 
+## Where files are kept
+Every PDF the app opens, saves or scans is kept in **Internal storage › Documents ›
+Prasad Bhandary Pixel PDF and scans** (visible in the Files app). Annotating a file updates its
+copy there. The same folder is mirrored to **Google Drive › My Drive › Prasad Bhandary Pixel PDF and scans**
+once Drive is connected (home screen → *Connect*). Uploads wait for a connection and retry.
+The app can only see files it created in Drive (`drive.file` permission).
+
+### One-time Google Drive setup (about 3 minutes)
+Use the same Google Cloud project as Scan Vault (<https://console.cloud.google.com/>), where the
+Drive API is already enabled:
+1. **Google Auth Platform → Clients → Create client → Android**
+   - Package name: `com.prasadbhandary.pdfmarkup`
+   - SHA-1 certificate fingerprint: `BC:BE:94:1A:4A:99:DF:D1:58:E8:C6:71:29:53:F0:C1:9D:61:42:49`
+2. On the phone: PDF Markup → **Connect** on the home screen, pick your Google account.
+
 ## Build
 Push to `main` on GitHub. The **Build APK** workflow builds the app and publishes
 `PdfMarkup.apk` as a GitHub Release (and as a workflow artifact).

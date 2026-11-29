@@ -12,7 +12,7 @@ android {
 
     defaultConfig {
         applicationId = "com.prasadbhandary.pdfmarkup"
-        minSdk = 26
+        minSdk = 29
         targetSdk = 35
         versionCode = buildNumber
         versionName = "1.0.$buildNumber"
@@ -69,4 +69,7 @@ dependencies {
     // On-device text recognition, used to suggest a name for a scan (nothing is uploaded).
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
+    // Google Drive mirror of the phone folder: sign-in (drive.file scope) and background uploads.
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 }

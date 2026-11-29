@@ -61,6 +61,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -83,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.activity.result.IntentSenderRequest
+import com.google.android.gms.auth.api.identity.Identity
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -172,6 +174,7 @@ fun MarkupApp(incoming: MutableState<Uri?>) {
                     persisted = true
                 } catch (_: Exception) {}
             }
+            if (!persisted && Library.owns(context, uri)) persisted = true
             if (!persisted && !fromPicker) {
                 // Opened from another app: it can still be reopened while that grant lasts.
                 persisted = uri.scheme == "file"
@@ -188,6 +191,10 @@ fun MarkupApp(incoming: MutableState<Uri?>) {
             }
             if (persisted || recents.any { it.uri == uri.toString() }) {
                 recentsStore.add(uri, name); refreshRecents()
+            }
+            // Keep a copy in the phone folder (and Google Drive).
+            if (!Library.owns(context, uri)) {
+                withContext(Dispatchers.IO) { runCatching { Library.add(context, file, name, uri) } }
             }
             attempt(uri, name, file, null)
         }
@@ -211,6 +218,54 @@ fun MarkupApp(incoming: MutableState<Uri?>) {
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) openUri(uri, fromPicker = true)
+    }
+
+    // ---- Phone folder + Google Drive ----
+    val driveConnected by DriveSync.state.collectAsState()
+    val driveError by DriveSync.error.collectAsState()
+    val drivePending by Library.pending.collectAsState()
+    LaunchedEffect(Unit) {
+        DriveSync.state.value = DriveSync.connected(context)
+        DriveSync.error.value = DriveSync.lastError(context)
+        withContext(Dispatchers.IO) {
+            // One-time: put files opened before this feature existed into the folder too.
+            val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("backfilled", false)) {
+                recentsStore.list().forEach { r ->
+                    runCatching {
+                        val u = Uri.parse(r.uri)
+                        if (!Library.owns(context, u)) Library.add(context, PdfIO.copyToCache(context, u), r.name, u)
+                    }
+                }
+                prefs.edit().putBoolean("backfilled", true).apply()
+            }
+            Library.refreshPending(context)
+        }
+        DriveSync.enqueue(context)
+    }
+    fun driveReady() {
+        DriveSync.setConnected(context, true)
+        DriveSync.setLastError(context, null)
+        DriveSync.enqueue(context)
+        message = "Google Drive connected. Files will upload to My Drive › ${Library.FOLDER}."
+    }
+    val driveAuth = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        val ok = runCatching {
+            Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(res.data!!).accessToken != null
+        }.getOrDefault(false)
+        if (ok) driveReady() else message = "Google Drive wasn't connected."
+    }
+    fun connectDrive() {
+        scope.launch {
+            try {
+                val r = DriveSync.authorize(context)
+                val pi = r.pendingIntent
+                if (r.hasResolution() && pi != null) driveAuth.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                else driveReady()
+            } catch (e: Exception) {
+                message = "Couldn't connect Google Drive: ${e.message ?: "unknown error"}"
+            }
+        }
     }
 
     // ---- Scan to PDF (camera or gallery photos -> PDF, then opened for markup) ----
@@ -278,6 +333,10 @@ fun MarkupApp(incoming: MutableState<Uri?>) {
             onMessageShown = { message = null },
             onOpenPicker = { picker.launch(arrayOf("application/pdf")) },
             onScan = { startScan() },
+            driveConnected = driveConnected,
+            drivePending = drivePending,
+            driveError = driveError,
+            onConnectDrive = { connectDrive() },
             onOpenRecent = { openUri(Uri.parse(it.uri), fromPicker = true) },
             onRemoveRecent = { recentsStore.remove(it.uri); refreshRecents() },
         )
@@ -346,9 +405,27 @@ fun MarkupApp(incoming: MutableState<Uri?>) {
                     onClick = {
                         naming = false
                         savingName = scanName.trim().removeSuffix(".pdf")
-                        saveScan.launch("$savingName.pdf")
+                        phase = Phase.Opening(savingName)
+                        scope.launch {
+                            val saved = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val tmp = File(context.cacheDir, "scan.pdf")
+                                    context.contentResolver.openInputStream(scan.uri)!!.use { i -> tmp.outputStream().use { i.copyTo(it) } }
+                                    Library.add(context, tmp, savingName, null).also { tmp.delete() }
+                                }.getOrNull()
+                            }
+                            if (saved != null) {
+                                scanned = null
+                                Namer.learn(context, savingName)
+                                openUri(saved, fromPicker = true)
+                            } else {
+                                // Folder not available for some reason: let them choose where to save.
+                                phase = Phase.Home
+                                saveScan.launch("$savingName.pdf")
+                            }
+                        }
                     },
-                ) { Text("Save…") }
+                ) { Text("Save") }
             },
             dismissButton = {
                 TextButton(onClick = { naming = false; scanned = null; message = "Scan discarded." }) { Text("Discard") }
@@ -401,6 +478,10 @@ private fun HomeScreen(
     onMessageShown: () -> Unit,
     onOpenPicker: () -> Unit,
     onScan: () -> Unit,
+    driveConnected: Boolean,
+    drivePending: Int,
+    driveError: String?,
+    onConnectDrive: () -> Unit,
     onOpenRecent: (Recent) -> Unit,
     onRemoveRecent: (Recent) -> Unit,
 ) {
@@ -443,6 +524,25 @@ private fun HomeScreen(
                 Icon(AppIcons.Scan, null)
                 Spacer(Modifier.width(10.dp))
                 Text("Scan to PDF", fontSize = 17.sp)
+            }
+            Spacer(Modifier.height(14.dp))
+            Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("Saved to: Documents › ${Library.FOLDER}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            when {
+                                !driveConnected -> driveError ?: "Google Drive: not connected"
+                                drivePending > 0 -> "Google Drive: uploading $drivePending file${if (drivePending == 1) "" else "s"}…"
+                                driveError != null -> "Google Drive: $driveError"
+                                else -> "Google Drive: up to date ✓"
+                            },
+                            fontSize = 13.sp, color = Color(0xFF5F5A5A), modifier = Modifier.weight(1f),
+                        )
+                        if (!driveConnected) TextButton(onClick = onConnectDrive) { Text("Connect") }
+                    }
+                }
             }
             Spacer(Modifier.height(24.dp))
             if (recents.isEmpty()) {
@@ -585,7 +685,10 @@ private fun DocumentScreen(
             busy = "Saving…"
             try {
                 val f = buildOutput()
-                withContext(Dispatchers.IO) { PdfIO.writeToUri(context, f, uri) }
+                withContext(Dispatchers.IO) {
+                    PdfIO.writeToUri(context, f, uri)
+                    Library.afterSave(context, pdf.uri, uri, f)
+                }
                 afterSaved()
                 target = uri
                 try {
@@ -616,7 +719,10 @@ private fun DocumentScreen(
             busy = "Saving…"
             try {
                 val f = buildOutput()
-                withContext(Dispatchers.IO) { PdfIO.writeToUri(context, f, target) }
+                withContext(Dispatchers.IO) {
+                    PdfIO.writeToUri(context, f, target)
+                    Library.afterSave(context, pdf.uri, target, f)
+                }
                 afterSaved()
                 if (target != pdf.uri) {
                     // keep the original's draft key consistent
