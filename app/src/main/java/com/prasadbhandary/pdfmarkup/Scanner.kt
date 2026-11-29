@@ -14,7 +14,7 @@ import java.util.Date
 import java.util.Locale
 
 /** A finished scan, still sitting in the scanner's temporary storage. */
-class ScannedPdf(val uri: Uri, val pages: Int)
+class ScannedPdf(val uri: Uri, val pages: Int, val images: List<Uri>)
 
 /**
  * Camera scanning (same Google document scanner as Scan Vault): auto edge detection,
@@ -26,18 +26,19 @@ object Scanner {
             .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
             .setGalleryImportAllowed(true)
             .setPageLimit(100)
-            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
+            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG, GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
             .build()
     )
 
     fun result(resultCode: Int, data: Intent?): ScannedPdf? {
         if (resultCode != Activity.RESULT_OK || data == null) return null
-        val pdf = GmsDocumentScanningResult.fromActivityResultIntent(data)?.pdf ?: return null
-        return ScannedPdf(pdf.uri, pdf.pageCount)
+        val result = GmsDocumentScanningResult.fromActivityResultIntent(data) ?: return null
+        val pdf = result.pdf ?: return null
+        return ScannedPdf(pdf.uri, pdf.pageCount, result.pages?.map { it.imageUri } ?: emptyList())
     }
 
     fun defaultName(): String =
-        "Scan " + SimpleDateFormat("yyyy-MM-dd HH.mm", Locale.getDefault()).format(Date()) + ".pdf"
+        "Scan " + SimpleDateFormat("yyyy-MM-dd HH.mm", Locale.getDefault()).format(Date())
 
     fun copy(context: Context, from: Uri, to: Uri): Boolean = try {
         val cr = context.contentResolver

@@ -216,6 +216,11 @@ fun MarkupApp(incoming: MutableState<Uri?>) {
     // ---- Scan to PDF (camera or gallery photos -> PDF, then opened for markup) ----
     var scanned by remember { mutableStateOf<ScannedPdf?>(null) }
     var askSaveScan by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf(false) }      // "Name this scan" dialog showing
+    var reading by remember { mutableStateOf(false) }     // still reading the text
+    var scanName by remember { mutableStateOf("") }
+    var nameEdited by remember { mutableStateOf(false) }
+    var savingName by remember { mutableStateOf("") }
 
     val saveScan = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { dest ->
         val scan = scanned
@@ -229,6 +234,7 @@ fun MarkupApp(incoming: MutableState<Uri?>) {
             val ok = withContext(Dispatchers.IO) { Scanner.copy(context, scan.uri, dest) }
             if (ok) {
                 scanned = null
+                Namer.learn(context, PdfIO.displayName(context, dest).ifBlank { savingName })
                 openUri(dest, fromPicker = true)
             } else {
                 phase = Phase.Home
@@ -242,7 +248,15 @@ fun MarkupApp(incoming: MutableState<Uri?>) {
         val result = Scanner.result(res.resultCode, res.data)
         if (result != null) {
             scanned = result
-            saveScan.launch(Scanner.defaultName())
+            scanName = Scanner.defaultName()
+            nameEdited = false
+            reading = true
+            naming = true
+            scope.launch {
+                val suggestion = withContext(Dispatchers.IO) { Namer.suggest(context, result.images) }
+                if (suggestion != null && !nameEdited) scanName = suggestion
+                reading = false
+            }
         }
     }
 
@@ -301,13 +315,54 @@ fun MarkupApp(incoming: MutableState<Uri?>) {
         }
     }
 
+    if (naming) scanned?.let { scan ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Name this scan") },
+            text = {
+                Column {
+                    Text("${scan.pages} page${if (scan.pages == 1) "" else "s"} scanned.", color = Color(0xFF5F5A5A), fontSize = 14.sp)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = scanName,
+                        onValueChange = { scanName = it; nameEdited = true },
+                        singleLine = true,
+                        label = { Text("File name") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (reading) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Reading the document to suggest a name…", fontSize = 13.sp, color = Color(0xFF6B6565))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = scanName.isNotBlank(),
+                    onClick = {
+                        naming = false
+                        savingName = scanName.trim().removeSuffix(".pdf")
+                        saveScan.launch("$savingName.pdf")
+                    },
+                ) { Text("Save…") }
+            },
+            dismissButton = {
+                TextButton(onClick = { naming = false; scanned = null; message = "Scan discarded." }) { Text("Discard") }
+            },
+        )
+    }
+
     if (askSaveScan) scanned?.let { scan ->
         AlertDialog(
             onDismissRequest = {},
             title = { Text("Scan not saved") },
             text = { Text("Your ${scan.pages}-page scan hasn't been saved yet. Choose where to save it, or discard it.") },
             confirmButton = {
-                TextButton(onClick = { askSaveScan = false; saveScan.launch(Scanner.defaultName()) }) { Text("Save…") }
+                TextButton(onClick = { askSaveScan = false; saveScan.launch(savingName.ifBlank { Scanner.defaultName() } + ".pdf") }) { Text("Save…") }
             },
             dismissButton = {
                 TextButton(onClick = { askSaveScan = false; scanned = null; message = "Scan discarded." }) { Text("Discard") }

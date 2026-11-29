@@ -66,4 +66,7 @@ dependencies {
     // Google's on-device document scanner (camera, edge detection, crop, cleanup) — same as Scan Vault.
     // Runs through Google Play services, so the app needs no camera permission of its own.
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
+    // On-device text recognition, used to suggest a name for a scan (nothing is uploaded).
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
 }
